@@ -543,7 +543,7 @@ it.effect("counts only new threads when re-importing cached and recovered transc
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
-it.effect("does not certify new native history after a partial import retry", () =>
+it.effect("adds native history continued after a partial import retry", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -562,17 +562,16 @@ it.effect("does not certify new native history after a partial import retry", ()
       { role: "user", text: "Continue outside T3", createdAt: timestamp },
       { role: "assistant", text: "Native continuation", createdAt: timestamp },
     );
-    // The thread holds only the original messages, so the continued transcript stays unrecorded.
     expect(yield* (yield* makeImporter([continued])).run).toEqual({
-      importedCount: 0,
-      skippedCount: 1,
+      importedCount: 1,
+      skippedCount: 0,
     });
-    expect(yield* runtimes.list()).toEqual([]);
+    expect((yield* runtimes.list()).map((runtime) => runtime.threadId)).toEqual([threadId]);
     expect(
       (yield* projections.getThreadRecords(threadId, ["messages"])).messages.map(
         (message) => message.text,
       ),
-    ).toEqual(["Fix it", "Fixed"]);
+    ).toEqual(["Fix it", "Fixed", "Continue outside T3", "Native continuation"]);
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
@@ -612,8 +611,11 @@ it.effect("does not record a changed transcript as imported without its new mess
     );
     expect({
       recordsChangedTranscript: recorded?.some((source) => source.size === 200) ?? false,
-      showsNewMessages: texts.includes("Continued"),
-    }).not.toEqual({ recordsChangedTranscript: true, showsNewMessages: false });
+      texts,
+    }).toEqual({
+      recordsChangedTranscript: true,
+      texts: ["Fix it", "Fixed", "Continue", "Continued"],
+    });
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
@@ -982,7 +984,7 @@ it.effect("repeated imports reach linked-worktree sessions behind the scan budge
     const nowMs = DateTime.toEpochMillis(now);
     yield* TestClock.setTime(nowMs);
     // One more session than the 100-transcript scan budget, all run in the linked worktree.
-    for (let index = 0; index < 101; index++) {
+    for (let index = 0; index < 1001; index++) {
       const file = path.join(sessions, `rollout-${String(index).padStart(3, "0")}.jsonl`);
       const records = [
         { type: "session_meta", payload: { id: `session-${index}`, cwd: worktree } },
@@ -1041,13 +1043,37 @@ it.effect("repeated imports reach linked-worktree sessions behind the scan budge
       scanner: Context.get(scannerContext, AgentSessionScanner.AgentSessionScanner),
     });
 
-    expect(yield* importer.run).toEqual({ importedCount: 100, skippedCount: 1 });
+    expect(yield* importer.run).toEqual({ importedCount: 1000, skippedCount: 1 });
     expect(yield* importer.run).toEqual({ importedCount: 1, skippedCount: 0 });
     const oldest = yield* ProjectionStore.ProjectionStoreV2.pipe(
       Effect.flatMap((projections) =>
-        projections.getThread(ThreadId.make("import:codex:session-100")),
+        projections.getThread(ThreadId.make("import:codex:session-1000")),
       ),
     );
     expect(oldest.worktreePath).toBe(worktree);
   }).pipe(Effect.scoped, Effect.provide(Layer.merge(persistence, NodeServices.layer))),
 );
+
+it("finds where a grown imported transcript continues", () => {
+  const stored = (texts: ReadonlyArray<string>, runId: string | null = null) =>
+    texts.map((text, index) => ({
+      role: (index % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      text,
+      runId: runId as never,
+    }));
+  const transcript = (texts: ReadonlyArray<string>, omittedMessageCount = 0) => ({
+    messages: texts.map((text, index) => ({
+      role: (index % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      text,
+    })),
+    omittedMessageCount,
+  });
+  const growth = AgentSessionImporter.importedTranscriptGrowth;
+
+  expect(growth(stored(["a", "b"]), transcript(["a", "b", "c", "d"]))).toBe(2);
+  expect(growth(stored(["a", "b"]), transcript(["a", "b"]))).toBeNull();
+  expect(growth(stored(["a", "x"]), transcript(["a", "b", "c"]))).toBeNull();
+  expect(growth(stored(["a", "b"], "run-1"), transcript(["a", "b", "c"]))).toBeNull();
+  expect(growth(stored(["a", "b"]), transcript(["a", "b", "c"], 3))).toBeNull();
+  expect(growth(stored([]), transcript(["a"]))).toBeNull();
+});

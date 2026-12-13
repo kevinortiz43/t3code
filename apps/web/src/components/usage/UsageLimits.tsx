@@ -1,3 +1,4 @@
+import { cn } from "~/lib/utils";
 import {
   AuthProvidersManageScope,
   type EnvironmentId,
@@ -219,12 +220,14 @@ export function LimitWindows({
   windows,
   now,
   compact = false,
+  stacked = false,
 }: {
   readonly driver: ServerProvider["driver"];
   readonly accentColor?: string | undefined;
   readonly windows: ReadonlyArray<ServerProviderUsageWindow>;
   readonly now: number;
   readonly compact?: boolean;
+  readonly stacked?: boolean;
 }) {
   const color = normalizeProviderAccentColor(accentColor) ?? barColor(driver);
   const gt = useGT();
@@ -232,9 +235,11 @@ export function LimitWindows({
   return (
     <div
       className={
-        compact
-          ? "grid grid-cols-[minmax(0,9rem)_minmax(3rem,1fr)_auto] gap-x-3 gap-y-0.5"
-          : "grid grid-cols-[11rem_minmax(0,1fr)_7rem] gap-x-4 gap-y-1"
+        stacked
+          ? "grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5"
+          : compact
+            ? "grid grid-cols-[minmax(0,9rem)_minmax(3rem,1fr)_auto] gap-x-3 gap-y-0.5"
+            : "grid grid-cols-[11rem_minmax(0,1fr)_7rem] gap-x-4 gap-y-1"
       }
     >
       {windows.map((window) => {
@@ -242,10 +247,12 @@ export function LimitWindows({
         const resetsIn = formatResetsIn(window, now, m);
         return (
           <Fragment key={window.id}>
-            <span className="flex min-w-0 items-center gap-2 text-xs">
+            <span
+              className={cn("flex min-w-0 items-center gap-2 text-xs", stacked && "col-span-2")}
+            >
               <span className="truncate text-muted-foreground">{window.label}</span>
               <span className="ms-auto shrink-0 font-medium text-foreground tabular-nums">
-                {gt("{remaining}% left", { remaining: remainingPercent(window) })}
+                {gt("{used}% used", { used: 100 - remainingPercent(window) })}
               </span>
             </span>
             <WindowBar color={color} window={window} now={now} />

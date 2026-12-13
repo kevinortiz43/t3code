@@ -196,7 +196,7 @@ interface ShellTrimFacts {
   readonly olderSettledCounts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
-const NEWEST_SETTLED_KEPT = 25;
+export const NEWEST_SETTLED_KEPT = 10_000;
 
 function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
   const subagentParentIds = new Set<string>();

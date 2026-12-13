@@ -12,6 +12,9 @@ import {
   reorderProjects,
   resolveProjectExpanded,
   setProjectExpanded,
+  setSidebarLastThreadKey,
+  addChatGridThread,
+  removeChatGridThread,
   type UiState,
 } from "./uiStateStore";
 
@@ -20,6 +23,9 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     projectExpandedById: {},
     projectOrder: [],
     sidebarProjectScopeKeys: [],
+    sidebarExpandedAccountIds: null,
+    sidebarLastThreadKeyByFolder: {},
+    chatGridThreadIdsByHostKey: {},
     threadLastVisitedAtById: {},
     defaultAdvertisedEndpointKey: null,
     pullRequestMergeMethod: "merge",
@@ -118,6 +124,9 @@ describe("parsePersistedState", () => {
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
+      sidebarExpandedAccountIds: null,
+      sidebarLastThreadKeyByFolder: {},
+      chatGridThreadIdsByHostKey: {},
       pullRequestMergeMethod: "merge",
     });
   });
@@ -205,6 +214,9 @@ describe("uiStateStore persistence", () => {
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
       sidebarProjectScopeKey: null,
+      sidebarExpandedAccountIds: null,
+      sidebarLastThreadKeyByFolder: {},
+      chatGridThreadIdsByHostKey: {},
       pullRequestMergeMethod: "merge",
     });
     expect(parsePersistedState(persisted)).toEqual({
@@ -221,6 +233,64 @@ describe("uiStateStore persistence", () => {
     ) as PersistedUiState;
 
     expect(parsePersistedState(persisted).sidebarProjectScopeKeys).toEqual(keys);
+  });
+
+  it("restores expanded sidebar accounts across reloads", () => {
+    persistState(makeUiState({ sidebarExpandedAccountIds: ["claudeCouchers", "codex"] }));
+
+    const persisted = JSON.parse(
+      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
+    ) as PersistedUiState;
+
+    expect(parsePersistedState(persisted).sidebarExpandedAccountIds).toEqual([
+      "claudeCouchers",
+      "codex",
+    ]);
+    expect(parsePersistedState({}).sidebarExpandedAccountIds).toBeNull();
+  });
+
+  it("remembers the last chat per account folder across reloads", () => {
+    const state = setSidebarLastThreadKey(
+      setSidebarLastThreadKey(makeUiState(), "claudePersonal:p-drive", "env:thread-a"),
+      "claudeCouchers:p-drive",
+      "env:thread-b",
+    );
+    expect(setSidebarLastThreadKey(state, "claudePersonal:p-drive", "env:thread-a")).toBe(state);
+    persistState(state);
+
+    const persisted = JSON.parse(
+      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
+    ) as PersistedUiState;
+
+    expect(parsePersistedState(persisted).sidebarLastThreadKeyByFolder).toEqual({
+      "claudePersonal:p-drive": "env:thread-a",
+      "claudeCouchers:p-drive": "env:thread-b",
+    });
+    expect(
+      parsePersistedState({ sidebarLastThreadKeyByFolder: { "": "x", a: 1 } as never })
+        .sidebarLastThreadKeyByFolder,
+    ).toEqual({});
+  });
+
+  it("keeps up to five extra grid chats per host across reloads", () => {
+    const host = "env:main";
+    let state = makeUiState();
+    for (const id of ["a", "b", "c", "d", "e", "f"]) state = addChatGridThread(state, host, id);
+    expect(state.chatGridThreadIdsByHostKey[host]).toEqual(["b", "c", "d", "e", "f"]);
+    expect(addChatGridThread(state, host, "c")).toBe(state);
+    expect(addChatGridThread(state, host, "main")).toBe(state);
+    state = removeChatGridThread(state, host, "d");
+    expect(state.chatGridThreadIdsByHostKey[host]).toEqual(["b", "c", "e", "f"]);
+    persistState(state);
+    const persisted = JSON.parse(
+      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
+    ) as PersistedUiState;
+    expect(parsePersistedState(persisted).chatGridThreadIdsByHostKey).toEqual({
+      [host]: ["b", "c", "e", "f"],
+    });
+    let cleared = state;
+    for (const id of ["b", "c", "e", "f"]) cleared = removeChatGridThread(cleared, host, id);
+    expect(cleared.chatGridThreadIdsByHostKey).toEqual({});
   });
 
   it("keeps a single-project scope readable by older clients", () => {

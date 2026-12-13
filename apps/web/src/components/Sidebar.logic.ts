@@ -26,6 +26,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
+import type { ServerProvider } from "@t3tools/contracts";
 import type { AsyncResult } from "effect/reactivity";
 import {
   effectiveSnoozed,
@@ -35,8 +36,10 @@ import {
 import {
   getThreadSortTimestamp,
   planPinnedReorder,
+  sortSettledThreads,
   sortThreads,
   toSortableTimestamp,
+  type SettledThreadTimestampInput,
   type ThreadSortInput,
 } from "@t3tools/client-runtime/state/thread-sort";
 import type { SidebarThreadSummary, Thread } from "../types";
@@ -616,6 +619,51 @@ export function filterSidebarV2VisibleThreads<
   );
 }
 
+type SidebarAccountThread = Pick<SidebarThreadSummary, "runtime" | "modelSelection">;
+
+export function sidebarThreadAccountId(thread: SidebarAccountThread): string {
+  return thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
+}
+
+export interface SidebarAccountTile<E> {
+  readonly entry: E;
+  readonly threadCount: number;
+}
+
+export function buildSidebarAccountTiles<
+  E extends { readonly instanceId: string; readonly enabled: boolean },
+>(
+  entriesByEnvironment: Iterable<ReadonlyMap<string, E>>,
+  threads: ReadonlyArray<SidebarAccountThread & Pick<SidebarThreadSummary, "archivedAt">>,
+): SidebarAccountTile<E>[] {
+  const threadCounts = new Map<string, number>();
+  for (const thread of threads) {
+    if (thread.archivedAt !== null) continue;
+    const accountId = sidebarThreadAccountId(thread);
+    threadCounts.set(accountId, (threadCounts.get(accountId) ?? 0) + 1);
+  }
+  const tiles = new Map<string, SidebarAccountTile<E>>();
+  for (const entries of entriesByEnvironment) {
+    for (const entry of entries.values()) {
+      const threadCount = threadCounts.get(entry.instanceId) ?? 0;
+      if (tiles.has(entry.instanceId) || (!entry.enabled && threadCount === 0)) continue;
+      tiles.set(entry.instanceId, { entry, threadCount });
+    }
+  }
+  return [...tiles.values()];
+}
+
+export function resolveSidebarAccountUsage(
+  instanceId: string,
+  providersByEnvironment: Iterable<readonly ServerProvider[]>,
+): Pick<ServerProvider, "driver" | "usageLimits"> | null {
+  for (const providers of providersByEnvironment) {
+    const provider = providers.find((candidate) => String(candidate.instanceId) === instanceId);
+    if (provider?.usageLimits !== undefined) return provider;
+  }
+  return null;
+}
+
 export function buildBulkTitleRegenerationContextMenuItem(input: {
   supportedCount: number;
   actionableCount: number;
@@ -1099,6 +1147,58 @@ export function groupSidebarThreadsByProject<
     folderByProject.get(`${thread.environmentId}:${thread.projectId}`)?.threads.push(thread);
   }
   return folders.filter((folder) => folder.threads.length > 0 || keepEmpty(folder.group));
+}
+
+export function sidebarAccountFolderExpansionKeys(
+  accountId: string,
+  group: Parameters<typeof sidebarFolderExpansionKeys>[0],
+): string[] {
+  return sidebarFolderExpansionKeys(group).map((key) => `account:${accountId}:${key}`);
+}
+
+export function groupSidebarThreadsByAccountAndProject<
+  TGroup extends Parameters<typeof groupSidebarThreadsByProject>[0][number],
+  TThread extends SidebarAccountThread & Pick<SidebarThreadSummary, "environmentId" | "projectId">,
+>(
+  accountIds: readonly string[],
+  groups: readonly TGroup[],
+  threads: readonly TThread[],
+  keepEmpty: (group: TGroup) => boolean,
+): Array<{ accountId: string; folders: Array<{ group: TGroup; threads: TThread[] }> }> {
+  return accountIds.map((accountId) => ({
+    accountId,
+    folders: groupSidebarThreadsByProject(
+      groups,
+      threads.filter((thread) => sidebarThreadAccountId(thread) === accountId),
+      keepEmpty,
+    ),
+  }));
+}
+
+export function orderSidebarAccountTreeThreads<
+  T extends SettledThreadTimestampInput & { readonly id: string },
+>(activeThreads: readonly T[], settledThreads: readonly T[]): T[] {
+  return [...activeThreads, ...sortSettledThreads(settledThreads)];
+}
+
+export function omitSidebarAccountTreeThreads<
+  T extends Pick<SidebarThreadSummary, "environmentId" | "id">,
+>(
+  threads: readonly T[],
+  accountTree: ReadonlyArray<{
+    readonly folders: ReadonlyArray<{
+      readonly threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId" | "id">>;
+    }>;
+  }>,
+): T[] {
+  const inTree = new Set(
+    accountTree.flatMap((account) =>
+      account.folders.flatMap((folder) =>
+        folder.threads.map((thread) => `${thread.environmentId}:${thread.id}`),
+      ),
+    ),
+  );
+  return threads.filter((thread) => !inTree.has(`${thread.environmentId}:${thread.id}`));
 }
 
 export type SidebarV2TopStatusKind =

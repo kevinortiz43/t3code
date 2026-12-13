@@ -113,7 +113,7 @@ export type RightPanelSurface =
 
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
 
-const threadSurface = (threadId: ThreadId): ThreadSurface => ({
+export const threadSurface = (threadId: ThreadId): ThreadSurface => ({
   id: `thread:${threadId}`,
   kind: "thread",
   threadId,

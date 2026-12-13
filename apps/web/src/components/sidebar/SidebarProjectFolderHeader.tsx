@@ -29,8 +29,8 @@ const FOLDER_DOT_LABEL = {
 } as const;
 
 /** The folder's sidebar tree row; its thread rows name it as their parent. */
-export function sidebarFolderRowId(projectKey: string) {
-  return `folder:${projectKey}`;
+export function sidebarFolderRowId(projectKey: string, accountId: string) {
+  return `folder:${accountId}:${projectKey}`;
 }
 
 /**
@@ -39,10 +39,11 @@ export function sidebarFolderRowId(projectKey: string) {
  * closed folder still says when a hidden thread needs you.
  */
 export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHeader(props: {
+  accountId: string;
   group: SidebarProjectSnapshot;
   collapsed: boolean;
   hiddenThreads: readonly EnvironmentThreadShell[];
-  onToggle: (group: SidebarProjectSnapshot) => void;
+  onToggle: (group: SidebarProjectSnapshot, accountId: string) => void;
   onNewThread: (group: SidebarProjectSnapshot) => void;
   onContextMenu: (
     group: SidebarProjectSnapshot,
@@ -53,7 +54,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   const gt = useGT();
   const m = useMessages();
   const { group, collapsed, hiddenThreads } = props;
-  const rowId = sidebarFolderRowId(group.projectKey);
+  const rowId = sidebarFolderRowId(group.projectKey, props.accountId);
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const dot = collapsed
     ? resolveSidebarFolderDot(
@@ -77,7 +78,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         type="button"
         data-sidebar-row={rowId}
         aria-expanded={!collapsed}
-        onClick={() => props.onToggle(group)}
+        onClick={() => props.onToggle(group, props.accountId)}
         onContextMenu={(event) => {
           event.preventDefault();
           props.onContextMenu(

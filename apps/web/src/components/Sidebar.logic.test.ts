@@ -8,13 +8,19 @@ import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import {
   ADD_PROJECT_SCOPE_ITEM_VALUE,
+  buildSidebarAccountTiles,
   filterSidebarProjectScopeItems,
+  groupSidebarThreadsByAccountAndProject,
+  sidebarAccountFolderExpansionKeys,
+  sidebarThreadAccountId,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   deleteSelectedThreadEntries,
   getFallbackThreadIdAfterDelete,
   hasUnseenCompletion,
+  omitSidebarAccountTreeThreads,
   orderItemsByPreferredIds,
+  orderSidebarAccountTreeThreads,
   pinOrderKeyBetween,
   resolveSidebarSweepKeys,
   resolveSidebarRowStatus,
@@ -40,6 +46,7 @@ import {
   resolveSidebarFolderDot,
   sidebarFolderExpansionKeys,
   withoutRemovedCheckout,
+  resolveSidebarAccountUsage,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -690,6 +697,176 @@ function makeThread(overrides: ThreadFixtureOverrides = {}): Thread {
     ...overrides,
   });
 }
+
+describe("sidebar accounts", () => {
+  const onAccount = (id: string, instanceId: string, runtimeInstanceId?: string) =>
+    makeThread({
+      id: ThreadId.make(id),
+      modelSelection: { instanceId: ProviderInstanceId.make(instanceId), model: "m" },
+      runtime:
+        runtimeInstanceId === undefined
+          ? null
+          : ({
+              providerInstanceId: ProviderInstanceId.make(runtimeInstanceId),
+            } as Thread["runtime"]),
+    });
+  const couchers = onAccount("t-couchers", "claudeCouchers");
+  const opCode = onAccount("t-opcode", "claudeOperationCode");
+  const movedToOpCode = onAccount("t-moved", "claudeCouchers", "claudeOperationCode");
+  const threads = [couchers, opCode, movedToOpCode];
+
+  it("reads a thread's account the way its row badge does: runtime first, then model selection", () => {
+    expect(sidebarThreadAccountId(couchers)).toBe("claudeCouchers");
+    expect(sidebarThreadAccountId(movedToOpCode)).toBe("claudeOperationCode");
+  });
+
+  it("groups sidebar threads by account then project", () => {
+    const projectA = ProjectId.make("project-a");
+    const projectB = ProjectId.make("project-b");
+    const groups = [
+      {
+        projectKey: "a",
+        memberProjectRefs: [{ environmentId: localEnvironmentId, projectId: projectA }],
+      },
+      {
+        projectKey: "b",
+        memberProjectRefs: [{ environmentId: localEnvironmentId, projectId: projectB }],
+      },
+    ];
+    const inProject = (id: string, instanceId: string, projectId: ProjectId, runtime?: string) => ({
+      ...onAccount(id, instanceId, runtime),
+      environmentId: localEnvironmentId,
+      projectId,
+    });
+    const tree = groupSidebarThreadsByAccountAndProject(
+      ["claudeCouchers", "claudeOperationCode", "codex"],
+      groups,
+      [
+        inProject("c-a", "claudeCouchers", projectA),
+        inProject("o-a", "claudeOperationCode", projectA),
+        inProject("o-b", "claudeOperationCode", projectB),
+        inProject("moved-b", "claudeCouchers", projectB, "claudeOperationCode"),
+      ],
+      () => false,
+    );
+    expect(
+      tree.map((account) => [
+        account.accountId,
+        account.folders.map((folder) => [
+          folder.group.projectKey,
+          folder.threads.map((thread) => thread.id),
+        ]),
+      ]),
+    ).toEqual([
+      ["claudeCouchers", [["a", ["c-a"]]]],
+      [
+        "claudeOperationCode",
+        [
+          ["a", ["o-a"]],
+          ["b", ["o-b", "moved-b"]],
+        ],
+      ],
+      ["codex", []],
+    ]);
+  });
+
+  describe("settled threads in the account tree", () => {
+    const projectA = ProjectId.make("project-a");
+    const groups = [
+      {
+        projectKey: "a",
+        memberProjectRefs: [{ environmentId: localEnvironmentId, projectId: projectA }],
+      },
+    ];
+    const settledAt = (id: string, instanceId: string, at: string | null) => ({
+      ...onAccount(id, instanceId),
+      environmentId: localEnvironmentId,
+      projectId: projectA,
+      settledOverride: at === null ? null : ("settled" as const),
+      settledAt: at,
+    });
+    const active1 = settledAt("active-1", "claudeOperationCode", null);
+    const active2 = settledAt("active-2", "claudeOperationCode", null);
+    const oldSettled = settledAt("settled-old", "claudeOperationCode", "2026-01-01T00:00:00.000Z");
+    const newSettled = settledAt("settled-new", "claudeOperationCode", "2026-03-01T00:00:00.000Z");
+    const otherAccountSettled = settledAt("settled-other", "codex", "2026-02-01T00:00:00.000Z");
+
+    it("lists settled threads inside their account project folder after active ones", () => {
+      const tree = groupSidebarThreadsByAccountAndProject(
+        ["claudeOperationCode", "codex"],
+        groups,
+        orderSidebarAccountTreeThreads(
+          [active1, active2],
+          [oldSettled, otherAccountSettled, newSettled],
+        ),
+        () => false,
+      );
+      expect(
+        tree.map((account) => [
+          account.accountId,
+          account.folders.map((folder) => folder.threads.map((thread) => thread.id)),
+        ]),
+      ).toEqual([
+        ["claudeOperationCode", [["active-1", "active-2", "settled-new", "settled-old"]]],
+        ["codex", [["settled-other"]]],
+      ]);
+    });
+
+    it("does not repeat account tree threads in the settled shelf", () => {
+      const treeThread = settledAt("in-tree", "claudeOperationCode", "2026-03-01T00:00:00.000Z");
+      const orphan = {
+        ...settledAt("orphan", "claudeOperationCode", "2026-03-02T00:00:00.000Z"),
+        projectId: ProjectId.make("project-in-no-folder"),
+      };
+      const tree = groupSidebarThreadsByAccountAndProject(
+        ["claudeOperationCode"],
+        groups,
+        orderSidebarAccountTreeThreads([], [treeThread, orphan]),
+        () => false,
+      );
+      expect(omitSidebarAccountTreeThreads([treeThread, orphan], tree).map((t) => t.id)).toEqual([
+        "orphan",
+      ]);
+    });
+  });
+
+  it("namespaces project folder expansion by account", () => {
+    const group = {
+      projectKey: "project-a",
+      memberProjects: [{ physicalProjectKey: "physical-a", workspaceRoot: "/work/a" }],
+    };
+    const couchers = sidebarAccountFolderExpansionKeys("claudeCouchers", group);
+    const opCode = sidebarAccountFolderExpansionKeys("claudeOperationCode", group);
+    expect(couchers).toHaveLength(sidebarFolderExpansionKeys(group).length);
+    expect(couchers.every((key) => !opCode.includes(key))).toBe(true);
+    expect(couchers.every((key) => key.includes("claudeCouchers"))).toBe(true);
+    expect(resolveProjectExpanded({ [couchers[0]!]: false }, couchers)).toBe(false);
+    expect(resolveProjectExpanded({ [couchers[0]!]: false }, opCode)).toBe(true);
+  });
+
+  it("builds one tile per account with its live thread count, skipping disabled accounts with none", () => {
+    const entry = (instanceId: string, enabled = true) => ({ instanceId, enabled });
+    const archived = {
+      ...onAccount("t-archived", "claudeCouchers"),
+      archivedAt: "2026-03-09T11:00:00.000Z",
+    };
+    const tiles = buildSidebarAccountTiles(
+      [
+        new Map([
+          ["claudeCouchers", entry("claudeCouchers")],
+          ["claudeOperationCode", entry("claudeOperationCode")],
+          ["codex", entry("codex", false)],
+        ]),
+        new Map([["claudeCouchers", entry("claudeCouchers")]]),
+      ],
+      [...threads, archived],
+    );
+    expect(tiles.map((tile) => [tile.entry.instanceId, tile.threadCount])).toEqual([
+      ["claudeCouchers", 1],
+      ["claudeOperationCode", 2],
+    ]);
+  });
+});
 
 describe("getFallbackThreadIdAfterDelete", () => {
   it("skips other threads being deleted in the same action", () => {
@@ -1854,5 +2031,35 @@ describe("filterSidebarProjectScopeItems", () => {
 
     expect(filter("")).toEqual([ADD_PROJECT_SCOPE_ITEM_VALUE, "all", "p1"]);
     expect(filter("project")).toEqual(["p1"]);
+  });
+});
+
+describe("resolveSidebarAccountUsage", () => {
+  const provider = (instanceId: string, percent: number | null) =>
+    ({
+      instanceId,
+      driver: "claudeAgent",
+      usageLimits:
+        percent === null
+          ? undefined
+          : {
+              checkedAt: "2026-11-30T00:00:00.000Z",
+              windows: [{ id: "weekly", usedPercent: percent }],
+            },
+    }) as never;
+
+  it("reads the focused account's own limits, not another account on the same driver", () => {
+    const usage = resolveSidebarAccountUsage("claudePersonal", [
+      [provider("claudeCouchers", 10), provider("claudeOperationCode", 20)],
+      [provider("claudePersonal", 75)],
+    ]);
+    expect(usage?.usageLimits?.windows).toEqual([{ id: "weekly", usedPercent: 75 }]);
+  });
+
+  it("returns null when the account reports no limits", () => {
+    expect(
+      resolveSidebarAccountUsage("claudePersonal", [[provider("claudePersonal", null)]]),
+    ).toBeNull();
+    expect(resolveSidebarAccountUsage("missing", [[provider("claudePersonal", 75)]])).toBeNull();
   });
 });

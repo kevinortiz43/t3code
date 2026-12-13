@@ -1804,14 +1804,125 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
           "codex-recent",
           "claude-recent",
           "pi-v1",
+          "claude-old",
         ]);
         expect(threads.map((thread) => thread.messages.map((message) => message.text))).toEqual([
           ["Plan the change", "Active answer"],
           ["Review this code", "Looks good"],
           ["Fix the project", "Done"],
           ["Legacy prompt", "Legacy answer"],
+          ["Fix the project", "Done"],
         ]);
         expect(threads[0]).toMatchObject({ source: "pi", title: "Pi refactor" });
+      }),
+    );
+
+    const runSharedClaudeImport = Effect.fn("AgentSessionScanner.test.runSharedClaudeImport")(
+      function* (input: {
+        readonly ran: Record<"first" | "second" | "third", boolean>;
+        readonly ageDays: number;
+      }) {
+        const path = yield* Path.Path;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+        const workspace = yield* makeTempDir("t3code-workspace-");
+        const homes = {
+          first: yield* makeTempDir("t3code-claude-first-"),
+          second: yield* makeTempDir("t3code-claude-second-"),
+          third: yield* makeTempDir("t3code-claude-third-"),
+        };
+        const sessionId = "shared-session";
+        const contents = `${JSON.stringify({
+          type: "user",
+          cwd: workspace,
+          sessionId,
+          timestamp: "2026-08-23T12:00:00.000Z",
+          message: { role: "user", content: "Shared question" },
+        })}
+${JSON.stringify({
+  type: "assistant",
+  sessionId,
+  timestamp: "2026-08-23T12:01:00.000Z",
+  message: { role: "assistant", content: [{ type: "text", text: "Shared answer" }] },
+})}
+`;
+        for (const [name, home] of Object.entries(homes)) {
+          yield* writeTranscript({
+            filePath: path.join(home, "projects", "-shared", `${sessionId}.jsonl`),
+            contents,
+            mtimeMs: nowMs - input.ageDays * 24 * 60 * 60 * 1000,
+          });
+          if (input.ran[name as keyof typeof homes]) {
+            yield* fileSystem.makeDirectory(path.join(home, "session-env", sessionId), {
+              recursive: true,
+            });
+          }
+        }
+        const threads = yield* runRecentThreads({
+          claudeHomePath: homes.first,
+          codexHomePath,
+          workspaceRoot: workspace,
+          providerInstances: {
+            [ProviderInstanceId.make("claudeSecond")]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              config: { homePath: homes.second },
+            },
+            [ProviderInstanceId.make("claudeThird")]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              config: { homePath: homes.third },
+            },
+          },
+        });
+        return threads
+          .filter((thread) => thread.source === "claudeAgent")
+          .map((thread) => thread.providerInstanceId)
+          .toSorted();
+      },
+    );
+
+    it.effect(
+      "attributes a shared Claude transcript to the account whose session-env holds it",
+      () =>
+        Effect.gen(function* () {
+          const owners = yield* runSharedClaudeImport({
+            ran: { first: false, second: true, third: false },
+            ageDays: 1,
+          });
+          expect(owners).toEqual(["claudeSecond"]);
+        }),
+    );
+
+    it.effect("imports a shared Claude transcript under every account that ran it", () =>
+      Effect.gen(function* () {
+        const owners = yield* runSharedClaudeImport({
+          ran: { first: false, second: true, third: true },
+          ageDays: 1,
+        });
+        expect(owners).toEqual(["claudeSecond", "claudeThird"]);
+      }),
+    );
+
+    it.effect(
+      "falls back to the first Claude account when no account ran a shared transcript",
+      () =>
+        Effect.gen(function* () {
+          const owners = yield* runSharedClaudeImport({
+            ran: { first: false, second: false, third: false },
+            ageDays: 1,
+          });
+          expect(owners).toEqual(["claudeAgent"]);
+        }),
+    );
+
+    it.effect("imports Claude transcripts older than 30 days", () =>
+      Effect.gen(function* () {
+        const owners = yield* runSharedClaudeImport({
+          ran: { first: true, second: false, third: false },
+          ageDays: 400,
+        });
+        expect(owners).toEqual(["claudeAgent"]);
       }),
     );
 

@@ -109,6 +109,29 @@ type HistoryMessage = Omit<AgentSessionScanner.AgentSessionThreadMessage, "role"
   readonly role: AgentSessionScanner.AgentSessionThreadMessage["role"] | "reasoning";
 };
 
+export function importedTranscriptGrowth(
+  stored: ReadonlyArray<Pick<OrchestrationV2ConversationMessage, "role" | "text" | "runId">>,
+  transcript: {
+    readonly messages: ReadonlyArray<Pick<HistoryMessage, "role" | "text">>;
+    readonly omittedMessageCount: number;
+  },
+): number | null {
+  if (
+    stored.length === 0 ||
+    transcript.omittedMessageCount > 0 ||
+    transcript.messages.length <= stored.length ||
+    stored.some((message) => message.runId !== null)
+  ) {
+    return null;
+  }
+  const isPrefix = stored.every(
+    (message, index) =>
+      String(message.role) === String(transcript.messages[index]?.role) &&
+      message.text === transcript.messages[index]?.text,
+  );
+  return isPrefix ? stored.length : null;
+}
+
 function messageEvents(input: {
   readonly threadId: ThreadId;
   readonly index: number;
@@ -337,6 +360,32 @@ const make = Effect.gen(function* () {
             // A transcript can change after the import, so record it only when the
             // thread already holds exactly its messages.
             const stored = existing.value.messages;
+            const grownFrom = importedTranscriptGrowth(stored, thread);
+            if (grownFrom !== null) {
+              const grownAt = dateTime(thread.updatedAt);
+              yield* eventSink.write({
+                events: [
+                  ...thread.messages
+                    .slice(grownFrom)
+                    .flatMap((message, offset) =>
+                      messageEvents({ threadId, index: grownFrom + offset, message }),
+                    ),
+                  {
+                    id: EventId.make(
+                      `${IMPORT_EVENT_PREFIX}:thread:${threadId}:grown:${thread.messages.length}`,
+                    ),
+                    type: "thread.metadata-updated",
+                    threadId,
+                    providerInstanceId: existing.value.thread.providerInstanceId,
+                    occurredAt: grownAt,
+                    payload: { ...existing.value.thread, updatedAt: grownAt, settledAt: grownAt },
+                  },
+                ],
+              });
+              yield* persistRuntime;
+              yield* runtimes.recordImportedTranscript({ threadId, source });
+              return true;
+            }
             if (
               stored.length !== thread.messages.length ||
               stored.some(

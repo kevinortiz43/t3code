@@ -28,6 +28,9 @@ export interface PersistedUiState {
   defaultAdvertisedEndpointKey?: string | null;
   sidebarProjectScopeKey?: string | null;
   sidebarProjectScopeKeys?: string[];
+  sidebarExpandedAccountIds?: string[] | null;
+  sidebarLastThreadKeyByFolder?: Record<string, string>;
+  chatGridThreadIdsByHostKey?: Record<string, string[]>;
   pullRequestMergeMethod?: string;
 }
 
@@ -35,6 +38,9 @@ export interface UiProjectState {
   projectExpandedById: Record<string, boolean>;
   projectOrder: string[];
   sidebarProjectScopeKeys: string[];
+  sidebarExpandedAccountIds: string[] | null;
+  sidebarLastThreadKeyByFolder: Record<string, string>;
+  chatGridThreadIdsByHostKey: Record<string, string[]>;
 }
 
 export interface UiThreadState {
@@ -56,6 +62,9 @@ const initialState: UiState = {
   projectExpandedById: {},
   projectOrder: [],
   sidebarProjectScopeKeys: [],
+  sidebarExpandedAccountIds: null,
+  sidebarLastThreadKeyByFolder: {},
+  chatGridThreadIdsByHostKey: {},
   threadLastVisitedAtById: {},
   defaultAdvertisedEndpointKey: null,
   pullRequestMergeMethod: "merge",
@@ -88,6 +97,29 @@ function sanitizeBooleanRecord(value: unknown): Record<string, boolean> {
     Object.entries(value).filter(
       (entry): entry is [string, boolean] => entry[0].length > 0 && typeof entry[1] === "boolean",
     ),
+  );
+}
+
+function sanitizeStringRecord(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object") {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string] =>
+        entry[0].length > 0 && typeof entry[1] === "string" && entry[1].length > 0,
+    ),
+  );
+}
+
+function sanitizeStringArrayRecord(value: unknown): Record<string, string[]> {
+  if (!value || typeof value !== "object") {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(value)
+      .map(([key, entries]) => [key, sanitizeStringArray(entries)] as const)
+      .filter(([key, entries]) => key.length > 0 && entries.length > 0),
   );
 }
 
@@ -144,6 +176,11 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
     sidebarProjectScopeKeys: sanitizeStringArray(
       parsed.sidebarProjectScopeKeys ?? [parsed.sidebarProjectScopeKey],
     ),
+    sidebarExpandedAccountIds: Array.isArray(parsed.sidebarExpandedAccountIds)
+      ? sanitizeStringArray(parsed.sidebarExpandedAccountIds)
+      : null,
+    sidebarLastThreadKeyByFolder: sanitizeStringRecord(parsed.sidebarLastThreadKeyByFolder),
+    chatGridThreadIdsByHostKey: sanitizeStringArrayRecord(parsed.chatGridThreadIdsByHostKey),
     pullRequestMergeMethod: isPullRequestMergeMethod(parsed.pullRequestMergeMethod)
       ? parsed.pullRequestMergeMethod
       : initialState.pullRequestMergeMethod,
@@ -190,6 +227,9 @@ export function persistState(state: UiState): void {
           state.sidebarProjectScopeKeys.length === 1
             ? (state.sidebarProjectScopeKeys[0] ?? null)
             : null,
+        sidebarExpandedAccountIds: state.sidebarExpandedAccountIds,
+        sidebarLastThreadKeyByFolder: state.sidebarLastThreadKeyByFolder,
+        chatGridThreadIdsByHostKey: state.chatGridThreadIdsByHostKey,
         pullRequestMergeMethod: state.pullRequestMergeMethod,
       } satisfies PersistedUiState),
     );
@@ -274,6 +314,51 @@ function setSidebarProjectScopeKeys(state: UiState, projectKeys: readonly string
   return {
     ...state,
     sidebarProjectScopeKeys: nextKeys,
+  };
+}
+
+function setSidebarExpandedAccountIds(state: UiState, accountIds: readonly string[]): UiState {
+  return { ...state, sidebarExpandedAccountIds: sanitizeStringArray(accountIds) };
+}
+
+export function setSidebarLastThreadKey(
+  state: UiState,
+  folderKey: string,
+  threadKey: string,
+): UiState {
+  return state.sidebarLastThreadKeyByFolder[folderKey] === threadKey
+    ? state
+    : {
+        ...state,
+        sidebarLastThreadKeyByFolder: {
+          ...state.sidebarLastThreadKeyByFolder,
+          [folderKey]: threadKey,
+        },
+      };
+}
+
+export const MAX_CHAT_GRID_EXTRA_THREADS = 5;
+
+export function addChatGridThread(state: UiState, hostKey: string, threadId: string): UiState {
+  const current = state.chatGridThreadIdsByHostKey[hostKey] ?? [];
+  if (hostKey.endsWith(`:${threadId}`) || current.includes(threadId)) return state;
+  return {
+    ...state,
+    chatGridThreadIdsByHostKey: {
+      ...state.chatGridThreadIdsByHostKey,
+      [hostKey]: [...current, threadId].slice(-MAX_CHAT_GRID_EXTRA_THREADS),
+    },
+  };
+}
+
+export function removeChatGridThread(state: UiState, hostKey: string, threadId: string): UiState {
+  const current = state.chatGridThreadIdsByHostKey[hostKey];
+  if (current === undefined || !current.includes(threadId)) return state;
+  const { [hostKey]: _removed, ...rest } = state.chatGridThreadIdsByHostKey;
+  const next = current.filter((id) => id !== threadId);
+  return {
+    ...state,
+    chatGridThreadIdsByHostKey: next.length === 0 ? rest : { ...rest, [hostKey]: next },
   };
 }
 
@@ -365,6 +450,10 @@ interface UiStateStore extends UiState {
   markThreadUnread: (threadId: string, latestTurnCompletedAt: string | null | undefined) => void;
   setDefaultAdvertisedEndpointKey: (key: string | null) => void;
   setSidebarProjectScopeKeys: (projectKeys: readonly string[]) => void;
+  setSidebarExpandedAccountIds: (accountIds: readonly string[]) => void;
+  setSidebarLastThreadKey: (folderKey: string, threadKey: string) => void;
+  addChatGridThread: (hostKey: string, threadId: string) => void;
+  removeChatGridThread: (hostKey: string, threadId: string) => void;
   setPullRequestMergeMethod: (method: PullRequestMergeMethod) => void;
   setProjectExpanded: (projectIds: string | readonly string[], expanded: boolean) => void;
   reorderProjects: (
@@ -384,6 +473,14 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
     set((state) => setDefaultAdvertisedEndpointKey(state, key)),
   setSidebarProjectScopeKeys: (projectKeys) =>
     set((state) => setSidebarProjectScopeKeys(state, projectKeys)),
+  setSidebarExpandedAccountIds: (accountIds) =>
+    set((state) => setSidebarExpandedAccountIds(state, accountIds)),
+  setSidebarLastThreadKey: (folderKey, threadKey) =>
+    set((state) => setSidebarLastThreadKey(state, folderKey, threadKey)),
+  addChatGridThread: (hostKey, threadId) =>
+    set((state) => addChatGridThread(state, hostKey, threadId)),
+  removeChatGridThread: (hostKey, threadId) =>
+    set((state) => removeChatGridThread(state, hostKey, threadId)),
   setPullRequestMergeMethod: (method) => set((state) => setPullRequestMergeMethod(state, method)),
   setProjectExpanded: (projectIds, expanded) =>
     set((state) => setProjectExpanded(state, projectIds, expanded)),

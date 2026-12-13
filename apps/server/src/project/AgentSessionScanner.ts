@@ -88,7 +88,7 @@ const MAX_IMPORTED_TRANSCRIPT_BYTES = 4 * 1024 * 1024 * 1024;
 const MAX_IMPORTED_MESSAGES = 200;
 const MAX_IMPORT_HISTORY_BYTES = 32 * 1024 * 1024;
 const MAX_IMPORT_BYTES = 4 * 1024 * 1024 * 1024;
-const MAX_IMPORT_TRANSCRIPTS = 100;
+const MAX_IMPORT_TRANSCRIPTS = 1000;
 const MAX_IMPORT_RECORDS = 100_000;
 
 /**
@@ -2039,9 +2039,29 @@ export const make = Effect.gen(function* () {
         }
         starved = starved.filter((index) => discovered[index]!.truncated);
       }
+      const ranSession = new Set<string>();
+      if (source === "claudeAgent") {
+        for (const home of homes) {
+          for (const folder of ["session-env", "file-history"]) {
+            for (const id of yield* listDirectory(path.join(home.homePath, folder))) {
+              ranSession.add(`${home.homePath} ${id}`);
+            }
+          }
+        }
+      }
+      const ranAnywhere = new Set([...ranSession].map((key) => key.slice(key.indexOf(" ") + 1)));
       for (const result of discovered) {
         truncated ||= result.truncated;
-        transcriptCandidates.push(...result.transcripts);
+        for (const transcript of result.transcripts) {
+          if (source === "claudeAgent") {
+            const sessionId = path.basename(transcript.filePath, ".jsonl");
+            const owned = ranSession.has(`${transcript.homePath} ${sessionId}`);
+            const orphan =
+              !ranAnywhere.has(sessionId) && transcript.homePath === homes[0]?.homePath;
+            if (!owned && !orphan) continue;
+          }
+          transcriptCandidates.push(transcript);
+        }
       }
 
       transcriptCandidates.sort(
@@ -2243,7 +2263,7 @@ export const make = Effect.gen(function* () {
       for (const transcript of candidate.transcripts) {
         if (
           transcript.mtimeMs === null ||
-          transcript.mtimeMs < cutoffMs ||
+          (candidate.source !== "claudeAgent" && transcript.mtimeMs < cutoffMs) ||
           transcript.mtimeMs > nowMs
         ) {
           continue;

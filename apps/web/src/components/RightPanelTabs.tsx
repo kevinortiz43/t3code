@@ -8,6 +8,7 @@ import {
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import {
+  readThreadShell,
   useProjects,
   useQuietThreadShell,
   useServerConfigs,
@@ -33,7 +34,7 @@ import {
   closestCenter,
   DndContext,
   type DragEndEvent,
-  PointerSensor,
+  type DragStartEvent,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
@@ -70,7 +71,7 @@ import {
 import { isElectron } from "~/env";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import { linkedThreadTitle } from "~/linkedThreadSurface";
-import type { RightPanelSurface } from "~/rightPanelStore";
+import type { RightPanelSurface, ThreadSurface } from "~/rightPanelStore";
 import { cn } from "~/lib/utils";
 import { issueStatePresentation } from "~/components/issue/issuePresentation";
 import { issueEnvironment } from "~/state/issues";
@@ -111,6 +112,12 @@ import { previewBridge } from "./preview/previewBridge";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { preventThumbButtonFocus, takeThumbButtonNavigation } from "./preview/thumbButtons";
 import { PierreEntryIcon } from "./chat/PierreEntryIcon";
+import {
+  dropThreadContext,
+  endThreadContextDrag,
+  moveThreadContextDrag,
+} from "./chat/threadContextDrag";
+import { SidebarPointerSensor } from "./Sidebar.pointer";
 import { resolvePullRequestState } from "./pullRequest/pullRequestPresentation";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
@@ -897,12 +904,64 @@ function PullRequestSurfaceIcon({
 
 function SortableTabList(props: {
   surfaces: readonly RightPanelSurface[];
+  environmentId: EnvironmentId | null;
   onMove: ((surfaceId: string, toIndex: number) => void) | undefined;
+  onDraggedOut: (surface: RightPanelSurface) => void;
   children: ReactNode;
 }) {
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const gt = useGT();
+  const dragOutRef = useRef<{ surface: ThreadSurface; top: number; bottom: number } | null>(null);
+  const draggedOut = (point: { x: number; y: number }) => {
+    const drag = dragOutRef.current;
+    return drag !== null && (point.y > drag.bottom + 8 || point.y < drag.top - 8) ? drag : null;
+  };
+  const sensors = useSensors(
+    useSensor(SidebarPointerSensor, {
+      distance: 6,
+      onAttach: () => {},
+      onFinish: () => {
+        dragOutRef.current = null;
+        endThreadContextDrag();
+      },
+      onMove: (point: { x: number; y: number }) => {
+        const drag = draggedOut(point);
+        if (drag === null) {
+          endThreadContextDrag();
+          return false;
+        }
+        const title =
+          (props.environmentId &&
+            readThreadShell(
+              scopeThreadRef(props.environmentId, drag.surface.threadId),
+            )?.title.trim()) ||
+          gt("Chat");
+        moveThreadContextDrag(point, { title, count: 1 });
+        return true;
+      },
+      onDrop: (point: { x: number; y: number }) => {
+        const drag = draggedOut(point);
+        if (drag === null || props.environmentId === null) return false;
+        const dropped = dropThreadContext(point, [
+          scopeThreadRef(props.environmentId, drag.surface.threadId),
+        ]);
+        if (dropped) props.onDraggedOut(drag.surface);
+        return dropped;
+      },
+    }),
+  );
   const surfaceIds = props.surfaces.map((surface) => surface.id);
   const { onMove, surfaces } = props;
+  const handleDragStart = ({ active, activatorEvent }: DragStartEvent) => {
+    const surface = surfaces.find((candidate) => candidate.id === active.id);
+    const rect =
+      activatorEvent.target instanceof Element
+        ? (activatorEvent.target.closest("[data-active-tab]")?.getBoundingClientRect() ?? null)
+        : null;
+    dragOutRef.current =
+      surface?.kind === "thread" && rect !== null
+        ? { surface, top: rect.top, bottom: rect.bottom }
+        : null;
+  };
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
     if (!over || active.id === over.id) return;
     const toIndex = surfaces.findIndex((surface) => surface.id === over.id);
@@ -913,6 +972,7 @@ function SortableTabList(props: {
       sensors={sensors}
       collisionDetection={closestCenter}
       modifiers={TAB_DRAG_MODIFIERS}
+      onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
     >
       <SortableContext items={surfaceIds} strategy={horizontalListSortingStrategy}>
@@ -1495,7 +1555,12 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
           data-right-panel-tab-list
         >
           <div className="flex h-full w-max min-w-full items-center gap-1">
-            <SortableTabList surfaces={props.surfaces} onMove={props.onMoveSurface}>
+            <SortableTabList
+              surfaces={props.surfaces}
+              environmentId={props.environmentId}
+              onMove={props.onMoveSurface}
+              onDraggedOut={props.onCloseSurface}
+            >
               {props.surfaces.map((surface) => {
                 const previewTabId = previewTabIdOf(surface, props.previewSessions);
                 const favicon = previewFaviconOf(

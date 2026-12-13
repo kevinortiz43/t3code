@@ -12,7 +12,7 @@ import ChatView from "./ChatView";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
-import { SidebarInset } from "./ui/sidebar";
+import { ThreadDropInset } from "./chat/ThreadDropInset";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import {
@@ -235,7 +235,7 @@ export function ThreadRouteView({
   }
 
   return (
-    <SidebarInset
+    <ThreadDropInset
       className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
       inert={background}
     >
@@ -243,7 +243,7 @@ export function ThreadRouteView({
         <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
       </BackgroundThreadContext>
       {background ? null : redirect}
-    </SidebarInset>
+    </ThreadDropInset>
   );
 }
 

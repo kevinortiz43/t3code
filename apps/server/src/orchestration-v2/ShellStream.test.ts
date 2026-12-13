@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
+  NEWEST_SETTLED_KEPT,
   activeShellRowsForSubscriber,
   bufferShellLiveStream,
   composeShellStreamWithEnrichment,
@@ -242,11 +243,14 @@ describe("omitOlderSettledShells", () => {
         settledDaysAgo === null ? null : DateTime.makeUnsafe(100 * DAY - settledDaysAgo * DAY),
       ...overrides,
     });
-  const newest = Array.from({ length: 25 }, (_, index) => row(`new-${index}`, index / 10));
+  const newest = Array.from({ length: NEWEST_SETTLED_KEPT }, (_, index) =>
+    row(`new-${index}`, index / 1000),
+  );
+  const cutDays = (NEWEST_SETTLED_KEPT - 1) / 1000;
   const omit = (threads: ReadonlyArray<OrchestrationV2ThreadShell>) =>
     omitOlderSettledShells({ threads, snapshotSequence: 7, now });
 
-  it("keeps the 25 newest settled threads and counts the rest per project", () => {
+  it("keeps the newest settled threads up to the cap and counts the rest per project", () => {
     const sideChat = row("side-chat", 0, {
       lineage: {
         parentThreadId: ThreadId.make("new-0"),
@@ -268,7 +272,7 @@ describe("omitOlderSettledShells", () => {
       "unsettled",
     ]);
     expect(result.olderSettled).toEqual({
-      before: DateTime.formatIso(DateTime.makeUnsafe(100 * DAY - 2.4 * DAY)),
+      before: DateTime.formatIso(DateTime.makeUnsafe(100 * DAY - cutDays * DAY)),
       asOfSequence: 7,
       counts: [
         { projectId: "project-a", count: 1 },
@@ -277,12 +281,20 @@ describe("omitOlderSettledShells", () => {
     });
   });
 
-  it("keeps threads tied with the 25th newest", () => {
-    const result = omit([...newest, row("tie", 2.4), row("older", 2.5)]);
-    expect(result.threads.map((thread) => thread.id).slice(25)).toEqual(["tie"]);
+  it("keeps every settled thread in the shell snapshot", () => {
+    const settled = Array.from({ length: 30 }, (_, index) => row(`s-${index}`, 50 + index));
+    const result = omit(settled);
+    expect(result.threads.map((thread) => thread.id)).toEqual(settled.map((thread) => thread.id));
+    expect(result.olderSettled.counts).toEqual([]);
+    expect(NEWEST_SETTLED_KEPT).toBeGreaterThanOrEqual(10_000);
   });
 
-  it("omits nothing with fewer than 25 settled threads, however old", () => {
+  it("keeps threads tied with the last kept settled thread", () => {
+    const result = omit([...newest, row("tie", cutDays), row("older", cutDays + 0.5)]);
+    expect(result.threads.map((thread) => thread.id).slice(NEWEST_SETTLED_KEPT)).toEqual(["tie"]);
+  });
+
+  it("omits nothing with fewer settled threads than the cap, however old", () => {
     const old = Array.from({ length: 5 }, (_, index) => row(`old-${index}`, 300 + index));
     const result = omit(old);
     expect(result.threads).toEqual(old);
@@ -318,7 +330,7 @@ describe("omitOlderSettledShells", () => {
       }),
     ];
     const result = omit(threads);
-    expect(result.threads.map((thread) => thread.id).slice(25)).toEqual([
+    expect(result.threads.map((thread) => thread.id).slice(NEWEST_SETTLED_KEPT)).toEqual([
       "snoozed",
       "running",
       "parent",

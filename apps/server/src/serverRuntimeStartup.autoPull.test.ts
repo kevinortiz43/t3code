@@ -27,6 +27,7 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
+import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { ServerActivation } from "./serverActivation.ts";
@@ -135,6 +136,9 @@ it.effect("parks automatic pull until activation without delaying command readin
           serverVersion: "0.0.0-test",
           capabilities: { repositoryIdentity: true },
         }),
+      }),
+      Layer.mock(AgentSessionImporter.AgentSessionImporter)({
+        importRecentAgentThreads: () => Effect.succeed({ importedCount: 0, skippedCount: 0 }),
       }),
       Layer.mock(ProjectStore.ProjectStoreV2)({
         listShells: () => Effect.succeed(snapshot.projects),

@@ -41,6 +41,7 @@ import * as ProviderRuntimeRecovery from "./orchestration-v2/ProviderRuntimeReco
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
+import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./vcs/VcsAutomaticFetchInterval.ts";
@@ -250,6 +251,36 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
     { concurrency: 4, discard: true },
   );
 });
+
+export const AGENT_SESSION_IMPORT_INTERVAL = Duration.minutes(1);
+
+export const importAgentSessionsForProjects = Effect.fn("importAgentSessionsForProjects")(
+  function* (
+    projects: ReadonlyArray<Pick<Project, "id" | "workspaceRoot"> & { archivedAt?: unknown }>,
+  ) {
+    const importer = yield* AgentSessionImporter.AgentSessionImporter;
+    for (const project of projects) {
+      if (project.archivedAt != null) continue;
+      yield* importer.importRecentAgentThreads({ projectId: project.id }).pipe(
+        Effect.tap((result) =>
+          Effect.logInfo("Imported agent sessions for project", {
+            projectId: project.id,
+            workspaceRoot: project.workspaceRoot,
+            importedCount: result.importedCount,
+            skippedCount: result.skippedCount,
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Agent session import failed for project", {
+            projectId: project.id,
+            workspaceRoot: project.workspaceRoot,
+            cause: Cause.pretty(cause),
+          }),
+        ),
+      );
+    }
+  },
+);
 
 const resolveWelcomeBase = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
@@ -602,6 +633,25 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     }).pipe(Effect.forever);
     yield* runStartupPhase("projects.auto-pull", autoPullEnabledProjects).pipe(
       Effect.andThen(autoPullOnFetchInterval),
+      forkParked,
+    );
+
+    const importAgentSessions = projectStore.listShells().pipe(
+      Effect.flatMap(importAgentSessionsForProjects),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to load projects for agent session import", {
+          cause: Cause.pretty(cause),
+        }),
+      ),
+    );
+    const importAgentSessionsOnInterval = Effect.gen(function* () {
+      yield* Effect.sleep(AGENT_SESSION_IMPORT_INTERVAL);
+      if (yield* backgroundPolicy.shouldRunHostWork) {
+        yield* importAgentSessions;
+      }
+    }).pipe(Effect.forever);
+    yield* runStartupPhase("projects.agent-session-import", importAgentSessions).pipe(
+      Effect.andThen(importAgentSessionsOnInterval),
       forkParked,
     );
 

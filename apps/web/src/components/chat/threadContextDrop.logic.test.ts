@@ -1,7 +1,7 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { describe, expect, it } from "vite-plus/test";
-import { droppedThreadContextRecord } from "./threadContextDrop.logic";
+import { droppedThreadContextRecord, resolveThreadDropAction } from "./threadContextDrop.logic";
 
 describe("droppedThreadContextRecord", () => {
   it.each([null, { title: "Cached title" }])(
@@ -25,5 +25,29 @@ describe("droppedThreadContextRecord", () => {
       threadContextRecord(ref, "Sidebar thread"),
     );
     expect(droppedThreadContextRecord(ref, null)).toBeNull();
+  });
+});
+
+describe("resolveThreadDropAction", () => {
+  const local = EnvironmentId.make("local");
+  const open = { environmentId: local, threadId: ThreadId.make("open") };
+  const dropped = { environmentId: local, threadId: ThreadId.make("dropped") };
+
+  it("opens a sidebar thread dropped on the chat beside the current thread", () => {
+    expect(resolveThreadDropAction(open, dropped)).toEqual({
+      kind: "panel",
+      host: open,
+      threadId: dropped.threadId,
+    });
+    const remote = { environmentId: EnvironmentId.make("remote"), threadId: dropped.threadId };
+    expect(resolveThreadDropAction(open, remote)).toEqual({ kind: "navigate", threadRef: remote });
+    expect(resolveThreadDropAction(open, open)).toEqual({ kind: "navigate", threadRef: open });
+  });
+
+  it("opens a dropped thread on the main screen when no chat is open", () => {
+    expect(resolveThreadDropAction(null, dropped)).toEqual({
+      kind: "navigate",
+      threadRef: dropped,
+    });
   });
 });
